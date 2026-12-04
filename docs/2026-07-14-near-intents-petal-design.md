@@ -814,19 +814,27 @@ abandoned
 
 No transition from `abandoned` is allowed. `abandon` is rejected while an
 outbox transaction is pending or after it was broadcast, because it cannot
-cancel the external transfer. It is allowed only when the owned entry is in
+cancel the external transfer. It is allowed when the owned entry is in
 `failed/` with evidence that nothing was signed: no transaction hash, no
-`broadcast_attempted.json`, and a hard policy `deny` check in `intent.json`.
+`broadcast_attempted.json`, no `signing_unknown.json`, and either a hard policy
+`deny` check in `intent.json` or an `approval denied:` refusal returned by the
+same `tx_confirm` call in which Bloom cancelled the entry to `failed/`.
 Bloom fixes policy checks at staging and refuses to sign a denied entry on
-every version. A local cancel (`cancel.txt`) is not evidence: Bloom 0.4.1
-could cancel after signing was dispatched, and 0.4.2 writes the same files.
-A read error on `broadcast_attempted.json` other than not-found is an error,
-not absence. A `failed/` entry without that evidence, such as one the expiry
-sweep moved after a lost broadcast reply, still blocks abandon. `confirm` and
-`refresh` move a refused session to `deposit_failed` and record its outbox
-state as `failed`. Bloom reports every entry in `failed/` as `failed` or
-`cancelled`, so without refusal evidence or a mined receipt the session stays
-in `deposit_broadcast_pending`.
+every version, and `outbox_cancel` only moves an entry to `failed/` when it is
+not possibly signed. A local cancel (`cancel.txt`) alone is not evidence on a
+later refresh: Bloom 0.4.1 could cancel after signing was dispatched, and 0.4.2
+writes the same files. A read error on `broadcast_attempted.json` or
+`signing_unknown.json` other than not-found is an error, not absence. A
+`failed/` entry without that evidence, such as one the expiry sweep moved after
+a lost broadcast reply, still blocks abandon. `confirm` and `refresh` move a
+refused session to `deposit_failed` and record its outbox state as `failed`.
+If `tx_confirm` returns an error before signing is dispatched and the entry
+remains in `pending/` with no transaction hash, no `broadcast_attempted.json`,
+no `signing_unknown.json`, and no unknown-signing-outcome error, `confirm`
+returns the session to its prior `staged` or `approval_required` state so the
+same outbox entry can be confirmed again. Bloom reports every entry in `failed/`
+as `failed` or `cancelled`, so without refusal evidence or a mined receipt the
+session stays in `deposit_broadcast_pending`.
 
 ## 18. Idempotency and recovery invariants
 
