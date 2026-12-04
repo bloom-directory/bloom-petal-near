@@ -636,18 +636,42 @@ fn confirm_with_verifier<H: Host, V: Fn(&QuoteResponse) -> Result<String, String
                 )?;
                 crate::outbox::verify_owned(host, &s)?;
                 let id = s.outbox_id.clone().ok_or("outbox ID missing")?;
+                let prev_state = s.state.clone();
                 s.transition(
                     now,
                     "deposit_broadcast_pending",
                     "durable marker before confirmation; reconcile on ambiguous result",
                 );
                 save(host, &s)?;
-                let out = host.tx_confirm(
+                let out = match host.tx_confirm(
                     &s.wallet,
                     &s.origin.bloom_chain,
                     &id,
                     c.acknowledge_warnings,
-                )?;
+                ) {
+                    Ok(out) => out,
+                    Err(err) => {
+                        s.last_error = Some(crate::redaction::sanitize_message(&err));
+                        if let Ok((i, refused)) = inspect_owned(host, &s) {
+                            if refused {
+                                record_inspection(host, &mut s, i, true);
+                            } else if i.state == "pending"
+                                && i.tx_hash.is_none()
+                                && s.origin_tx_hash.is_none()
+                                && crate::outbox::pending_without_broadcast(host, &s)
+                                    .unwrap_or(false)
+                            {
+                                s.transition(
+                                    host.now_ms(),
+                                    &prev_state,
+                                    "Bloom confirmation failed before signing; entry still pending",
+                                );
+                            }
+                        }
+                        save(host, &s)?;
+                        return Err(err);
+                    }
+                };
                 s.plan_md = Some(out.plan_md);
                 s.approval = out.approval.map(
                     |a| serde_json::json!({"action_id":a.action_id,"expires_ms":a.expires_ms}),
@@ -1175,6 +1199,13 @@ mod workflow_tests {
                 && self.0.borrow().broadcast_attempted
             {
                 Ok(br#"{"tx_hash":"0xabc"}"#.to_vec())
+            } else if path
+                == format!(
+                    "wallets/{wallet}/{account}/chains/ethereum/outbox/failed/outbox-1/last_error.json"
+                )
+                && self.0.borrow().failed_marker == Some("declined")
+            {
+                Ok(br#"{"schema":"bloom.outbox-confirm-error/1","tx_id":"outbox-1","kind":"refused","error":"approval denied: the owner declined this request"}"#.to_vec())
             } else if path == format!("wallets/{wallet}/{account}/address.evm") {
                 if self.0.borrow().missing_zero_address {
                     return Err("account zero address missing".into());
@@ -1789,6 +1820,58 @@ mod workflow_tests {
             abandon(&mut host, "alice", &id)
                 .unwrap_err()
                 .contains("cannot abandon")
+        );
+    }
+
+    #[test]
+    fn owner_declined_confirm_marks_deposit_failed_and_can_be_abandoned() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut host = MockHost(shared.clone());
+        let id = bound_session(&mut host);
+        for _ in 0..2 {
+            confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+        }
+        {
+            let mut s = shared.borrow_mut();
+            s.confirm_fails = true;
+            s.inspect_pending = true;
+            s.outbox_location = Some("failed".into());
+            s.failed_marker = Some("declined");
+        }
+        assert!(confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).is_err());
+        let failed = load(&mut host, "alice", &id).unwrap();
+        assert_eq!(failed.state, "deposit_failed");
+        assert_eq!(failed.outbox_state.as_deref(), Some("failed"));
+        abandon(&mut host, "alice", &id).unwrap();
+        assert_eq!(load(&mut host, "alice", &id).unwrap().state, "abandoned");
+    }
+
+    #[test]
+    fn pre_signing_confirm_error_reverts_to_staged_for_retry() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut host = MockHost(shared.clone());
+        let id = bound_session(&mut host);
+        for _ in 0..2 {
+            confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+        }
+        {
+            let mut s = shared.borrow_mut();
+            s.confirm_fails = true;
+            s.inspect_pending = true;
+            s.outbox_location = Some("pending".into());
+        }
+        assert!(confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).is_err());
+        assert_eq!(load(&mut host, "alice", &id).unwrap().state, "staged");
+        // Retry succeeds once the transient RPC/Broker error clears.
+        {
+            let mut s = shared.borrow_mut();
+            s.confirm_fails = false;
+            s.inspect_pending = false;
+        }
+        confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+        assert_eq!(
+            load(&mut host, "alice", &id).unwrap().state,
+            "deposit_broadcast_pending"
         );
     }
 

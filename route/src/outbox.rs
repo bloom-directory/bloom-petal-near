@@ -70,11 +70,35 @@ struct PolicyCheck {
     outcome: String,
 }
 
+#[derive(Deserialize)]
+struct ConfirmLastError {
+    #[serde(default)]
+    error: String,
+}
+
+/// True only when the owned entry in `pending/` has no recorded broadcast marker.
+pub fn pending_without_broadcast<H: Host>(
+    host: &mut H,
+    session: &Session,
+) -> Result<bool, String> {
+    let account = session.account.as_ref().ok_or("account binding missing")?;
+    let id = session.outbox_id.as_deref().ok_or("outbox ID missing")?;
+    let dir = format!(
+        "wallets/{}/{}/chains/{}/outbox/pending/{id}",
+        session.wallet, account.number, session.origin.bloom_chain
+    );
+    match host.vfs_read(&format!("{dir}/broadcast_attempted.json"), 64 * 1024) {
+        Err(error) if error == "not found" => Ok(true),
+        Ok(_) => Ok(false),
+        Err(error) => Err(format!("cannot read Bloom broadcast marker: {error}")),
+    }
+}
+
 /// True only when the owned entry in `failed/` carries evidence that nothing
-/// was signed: Bloom recorded no broadcast attempt, and the entry holds a hard
-/// policy denial. Policy checks are fixed at staging and every Bloom signing
-/// path refuses a denied entry. A local cancel is not evidence: Bloom 0.4.1
-/// could cancel after signing was dispatched and 0.4.2 writes the same files.
+/// was signed: Bloom recorded no broadcast attempt, and either the entry holds
+/// a hard policy denial or `last_error.json` records an owner decline. Policy
+/// checks are fixed at staging and every Bloom signing path refuses a denied
+/// entry; an owner decline moves the entry to `failed/` before signing.
 pub fn refused_before_signing<H: Host>(host: &mut H, session: &Session) -> Result<bool, String> {
     let account = session.account.as_ref().ok_or("account binding missing")?;
     let id = session.outbox_id.as_deref().ok_or("outbox ID missing")?;
@@ -91,5 +115,17 @@ pub fn refused_before_signing<H: Host>(host: &mut H, session: &Session) -> Resul
     let raw = host.vfs_read(&format!("{dir}/intent.json"), 256 * 1024)?;
     let intent: FailedIntent =
         serde_json::from_slice(&raw).map_err(|_| "invalid Bloom outbox intent")?;
-    Ok(intent.policy_checks.iter().any(|c| c.outcome == "deny"))
+    if intent.policy_checks.iter().any(|c| c.outcome == "deny") {
+        return Ok(true);
+    }
+    match host.vfs_read(&format!("{dir}/last_error.json"), 64 * 1024) {
+        Ok(raw) => {
+            let parsed: ConfirmLastError =
+                serde_json::from_slice(&raw).map_err(|_| "invalid Bloom outbox last_error")?;
+            let lower = parsed.error.to_ascii_lowercase();
+            Ok(lower.contains("approval denied") || lower.contains("owner declined"))
+        }
+        Err(error) if error == "not found" => Ok(false),
+        Err(error) => Err(format!("cannot read Bloom confirm error: {error}")),
+    }
 }
