@@ -656,7 +656,7 @@ fn confirm_with_verifier<H: Host, V: Fn(&QuoteResponse) -> Result<String, String
                             let approval_denied_cancelled = location == "failed"
                                 && i.tx_hash.is_none()
                                 && s.origin_tx_hash.is_none()
-                                && err.starts_with("approval denied:")
+                                && err.to_ascii_lowercase().contains("approval denied:")
                                 && crate::outbox::no_broadcast_or_signing_unknown(
                                     host, &s, "failed",
                                 )
@@ -714,7 +714,6 @@ fn is_possibly_signed_error(err: &str) -> bool {
     lower.contains("signing outcome unknown")
         || lower.contains("signature may exist")
         || lower.contains("possibly signed")
-        || lower.contains("broadcast")
         || lower.contains("reconcile")
 }
 
@@ -1875,11 +1874,13 @@ mod workflow_tests {
         for _ in 0..2 {
             confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
         }
-        // Reproduce real Bloom on owner decline: tx_confirm returns ApprovalDenied
-        // and outbox_cancel moves the entry to failed/ with cancel.txt (no last_error.json).
+        // Reproduce real Bloom on owner decline: raw tx_confirm returns the
+        // host error string (prefixed by the daemon) and outbox_cancel moves
+        // the entry to failed/ with cancel.txt (no last_error.json).
         {
             let mut s = shared.borrow_mut();
-            s.confirm_error = Some("approval denied: the owner declined this request".into());
+            s.confirm_error =
+                Some("tx confirm: approval denied: the owner declined this request".into());
             s.inspect_pending = true;
             s.outbox_location = Some("failed".into());
             s.failed_marker = Some("cancel");
@@ -1902,7 +1903,7 @@ mod workflow_tests {
         }
         {
             let mut s = shared.borrow_mut();
-            s.confirm_error = Some("rpc fee estimate failed".into());
+            s.confirm_error = Some("simulation reverted before broadcast".into());
             s.inspect_pending = true;
             s.outbox_location = Some("pending".into());
         }
