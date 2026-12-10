@@ -636,7 +636,6 @@ fn confirm_with_verifier<H: Host, V: Fn(&QuoteResponse) -> Result<String, String
                 )?;
                 crate::outbox::verify_owned(host, &s)?;
                 let id = s.outbox_id.clone().ok_or("outbox ID missing")?;
-                let prev_state = s.state.clone();
                 s.transition(
                     now,
                     "deposit_broadcast_pending",
@@ -663,20 +662,6 @@ fn confirm_with_verifier<H: Host, V: Fn(&QuoteResponse) -> Result<String, String
                                 .unwrap_or(false);
                             if refused || approval_denied_cancelled {
                                 record_inspection(host, &mut s, i, true);
-                            } else if location == "pending"
-                                && i.tx_hash.is_none()
-                                && s.origin_tx_hash.is_none()
-                                && !is_possibly_signed_error(&err)
-                                && crate::outbox::no_broadcast_or_signing_unknown(
-                                    host, &s, "pending",
-                                )
-                                .unwrap_or(false)
-                            {
-                                s.transition(
-                                    host.now_ms(),
-                                    &prev_state,
-                                    "Bloom confirmation did not complete; entry remains pending",
-                                );
                             }
                         }
                         save(host, &s)?;
@@ -704,17 +689,6 @@ fn confirm_with_verifier<H: Host, V: Fn(&QuoteResponse) -> Result<String, String
     })();
     let release = host.delete_if(&lock_key, &lock_token);
     finish_locked(result, release)
-}
-
-/// True when Bloom's `tx_confirm` error indicates signing or broadcast may
-/// have started and the session must stay in `deposit_broadcast_pending` for
-/// reconciliation instead of reverting to `staged` / `approval_required`.
-fn is_possibly_signed_error(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    lower.contains("signing outcome unknown")
-        || lower.contains("signature may exist")
-        || lower.contains("possibly signed")
-        || lower.contains("reconcile")
 }
 
 /// Inspects the owned outbox entry. The flag is true only when Bloom refused
@@ -1235,14 +1209,10 @@ mod workflow_tests {
                 && self.0.borrow().broadcast_attempted
             {
                 Ok(br#"{"tx_hash":"0xabc"}"#.to_vec())
-            } else if (path
+            } else if path
                 == format!(
                     "wallets/{wallet}/{account}/chains/ethereum/outbox/failed/outbox-1/signing_unknown.json"
                 )
-                || path
-                    == format!(
-                        "wallets/{wallet}/{account}/chains/ethereum/outbox/pending/outbox-1/signing_unknown.json"
-                    ))
                 && self.0.borrow().signing_unknown
             {
                 Ok(br#"{"status":"signing_unknown"}"#.to_vec())
@@ -1894,7 +1864,7 @@ mod workflow_tests {
     }
 
     #[test]
-    fn pre_signing_confirm_error_reverts_to_staged_for_retry() {
+    fn pending_confirm_error_stays_deposit_broadcast_pending_for_reconciliation() {
         let shared = Rc::new(RefCell::new(Shared::default()));
         let mut host = MockHost(shared.clone());
         let id = bound_session(&mut host);
@@ -1903,39 +1873,7 @@ mod workflow_tests {
         }
         {
             let mut s = shared.borrow_mut();
-            s.confirm_error = Some("simulation reverted before broadcast".into());
-            s.inspect_pending = true;
-            s.outbox_location = Some("pending".into());
-        }
-        assert!(confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).is_err());
-        assert_eq!(load(&mut host, "alice", &id).unwrap().state, "staged");
-        // Retry succeeds once the transient pre-signing error clears.
-        {
-            let mut s = shared.borrow_mut();
-            s.confirm_error = None;
-            s.inspect_pending = false;
-        }
-        confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
-        assert_eq!(
-            load(&mut host, "alice", &id).unwrap().state,
-            "deposit_broadcast_pending"
-        );
-    }
-
-    #[test]
-    fn signing_outcome_unknown_error_stays_deposit_broadcast_pending() {
-        let shared = Rc::new(RefCell::new(Shared::default()));
-        let mut host = MockHost(shared.clone());
-        let id = bound_session(&mut host);
-        for _ in 0..2 {
-            confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
-        }
-        {
-            let mut s = shared.borrow_mut();
-            s.confirm_error = Some(
-                "signing outcome unknown; a signature may exist — reconcile operation op-1 before confirming again"
-                    .into(),
-            );
+            s.confirm_error = Some("transient confirm error while entry remains pending".into());
             s.inspect_pending = true;
             s.outbox_location = Some("pending".into());
         }
