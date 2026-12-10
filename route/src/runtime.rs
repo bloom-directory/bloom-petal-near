@@ -100,8 +100,10 @@ impl Host for BloomHost {
         warnings: bool,
     ) -> Result<StagedTransaction, String> {
         // Call the raw WIT binding so the host error string (e.g.
-        // "tx confirm: approval denied: ...") is preserved; petal::sdk::tx_confirm
-        // collapses any message containing "denied" into the bare string "denied".
+        // "confirm EVM outbox: approval denied: ...") is preserved;
+        // petal::sdk::tx_confirm collapses any message containing "denied" into
+        // the bare string "denied". Note: this skips sdk::validate_wallet_id;
+        // callers validate the wallet via the bound route and outbox::verify_owned.
         petal::bindings::bloom::tx::outbox::confirm(wallet, chain, id, warnings).map(|staged| {
             StagedTransaction {
                 outbox_id: staged.outbox_id,

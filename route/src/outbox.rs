@@ -79,41 +79,26 @@ fn entry_dir(session: &Session, location: &str) -> Result<String, String> {
     ))
 }
 
-fn marker_absent<H: Host>(host: &mut H, path: &str, label: &str) -> Result<bool, String> {
-    match host.vfs_read(path, 64 * 1024) {
+/// True only when `broadcast_attempted.json` does not exist for the owned
+/// entry in `failed/`. Any read error other than not-found is returned as an
+/// error rather than treated as absence. (Bloom reports `signing_unknown`
+/// through `tx_inspect`, not as a VFS file.)
+pub fn no_broadcast_in_failed<H: Host>(host: &mut H, session: &Session) -> Result<bool, String> {
+    let dir = entry_dir(session, "failed")?;
+    match host.vfs_read(&format!("{dir}/broadcast_attempted.json"), 64 * 1024) {
         Err(error) if error == "not found" => Ok(true),
         Ok(_) => Ok(false),
-        Err(error) => Err(format!("cannot read Bloom {label}: {error}")),
+        Err(error) => Err(format!("cannot read Bloom broadcast marker: {error}")),
     }
 }
 
-/// True only when neither `broadcast_attempted.json` nor `signing_unknown.json`
-/// exists for the owned entry in `location`. Any read error other than
-/// not-found is returned as an error rather than treated as absence.
-pub fn no_broadcast_or_signing_unknown<H: Host>(
-    host: &mut H,
-    session: &Session,
-    location: &str,
-) -> Result<bool, String> {
-    let dir = entry_dir(session, location)?;
-    Ok(marker_absent(
-        host,
-        &format!("{dir}/broadcast_attempted.json"),
-        "broadcast marker",
-    )? && marker_absent(
-        host,
-        &format!("{dir}/signing_unknown.json"),
-        "signing-unknown marker",
-    )?)
-}
-
 /// True only when the owned entry in `failed/` carries durable evidence that
-/// nothing was signed: Bloom recorded neither `broadcast_attempted.json` nor
-/// `signing_unknown.json`, and the entry holds a hard policy denial. Policy
-/// checks are fixed at staging and every Bloom signing path refuses a denied
-/// entry. A local `cancel.txt` alone is not durable evidence across refreshes.
+/// nothing was signed: Bloom recorded no `broadcast_attempted.json`, and the
+/// entry holds a hard policy denial. Policy checks are fixed at staging and
+/// every Bloom signing path refuses a denied entry. A local `cancel.txt` alone
+/// is not durable evidence across refreshes.
 pub fn refused_before_signing<H: Host>(host: &mut H, session: &Session) -> Result<bool, String> {
-    if !no_broadcast_or_signing_unknown(host, session, "failed")? {
+    if !no_broadcast_in_failed(host, session)? {
         return Ok(false);
     }
     let dir = entry_dir(session, "failed")?;
