@@ -1861,8 +1861,10 @@ mod workflow_tests {
         // the entry to failed/ with cancel.txt (no last_error.json).
         {
             let mut s = shared.borrow_mut();
-            s.confirm_error =
-                Some("confirm EVM outbox: approval denied: the owner declined this request".into());
+            s.confirm_error = Some(
+                "denied: confirm EVM outbox: approval denied: the owner declined this request"
+                    .into(),
+            );
             s.inspect_pending = true;
             s.outbox_location = Some("failed".into());
             s.failed_marker = Some("cancel");
@@ -1920,7 +1922,8 @@ mod workflow_tests {
         }
         {
             let mut s = shared.borrow_mut();
-            s.confirm_error = Some("confirm EVM outbox: approval denied: broker refused".into());
+            s.confirm_error =
+                Some("denied: confirm EVM outbox: approval denied: broker refused".into());
             s.inspect_pending = true;
             s.outbox_location = Some("failed".into());
             s.failed_marker = Some("cancel");
