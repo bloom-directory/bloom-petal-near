@@ -549,15 +549,24 @@ fn confirm_with_verifier<H: Host, V: Fn(&QuoteResponse) -> Result<String, String
         }
         if s.state == "deposit_broadcast_pending" {
             let (i, location, refused) = inspect_owned(host, &s)?;
-            if location == "pending" && i.tx_hash.is_none() && s.origin_tx_hash.is_none() {
-                // Entry is still in pending/ with no broadcast hash (e.g. a
-                // transient pre-signing error). Re-check the quote deadline and
-                // signature, then re-call tx_confirm for the same outbox id so
-                // Bloom resumes, reconciles, or refuses using its durable state.
-                validate_echo(&s.quote.quote_request, &s.quote, &s.wallet_address, now)?;
-                verifier(&s.quote)?;
-                let id = s.outbox_id.clone().ok_or("outbox ID missing")?;
-                return confirm_outbox_entry(host, &mut s, &id, c.acknowledge_warnings, now);
+            if location == "pending" {
+                // Entry is still in pending/ (e.g. a transient pre-signing
+                // error, or a failed broadcast where Bloom kept the attempt
+                // marker hash). While the quote is still valid, re-call
+                // tx_confirm for the same outbox id so Bloom resumes, resends
+                // the same signed bytes, reconciles, or refuses using its
+                // durable state.
+                if let Err(err) =
+                    validate_echo(&s.quote.quote_request, &s.quote, &s.wallet_address, now)
+                        .and_then(|()| verifier(&s.quote).map(|_| ()))
+                {
+                    if i.tx_hash.is_none() && s.origin_tx_hash.is_none() {
+                        return Err(err);
+                    }
+                } else {
+                    let id = s.outbox_id.clone().ok_or("outbox ID missing")?;
+                    return confirm_outbox_entry(host, &mut s, &id, c.acknowledge_warnings, now);
+                }
             }
             record_inspection(host, &mut s, i, refused);
             return save(host, &s);
@@ -679,17 +688,9 @@ fn confirm_outbox_entry<H: Host>(
             s.last_error = Some(crate::redaction::sanitize_message(&err));
             // If inspect_owned fails here, leave the swap in
             // deposit_broadcast_pending with last_error set so the next confirm
-            // can re-inspect and recover.
-            if let Ok((i, location, refused)) = inspect_owned(host, s) {
-                let approval_denied_cancelled = location == "failed"
-                    && i.state != "signing_unknown"
-                    && i.tx_hash.is_none()
-                    && s.origin_tx_hash.is_none()
-                    && err.to_ascii_lowercase().contains("approval denied:")
-                    && crate::outbox::no_broadcast_in_failed(host, s).unwrap_or(false);
-                if refused || approval_denied_cancelled {
-                    record_inspection(host, s, i, true);
-                }
+            // or refresh can re-inspect and recover.
+            if let Ok((i, _, true)) = inspect_owned(host, s) {
+                record_inspection(host, s, i, true);
             }
             save(host, s)?;
             return Err(err);
@@ -699,6 +700,7 @@ fn confirm_outbox_entry<H: Host>(
     s.approval = out
         .approval
         .map(|a| serde_json::json!({"action_id":a.action_id,"expires_ms":a.expires_ms}));
+    s.last_error = None;
     let next = if s.approval.is_some() {
         "approval_required"
     } else {
@@ -708,10 +710,10 @@ fn confirm_outbox_entry<H: Host>(
     save(host, s)
 }
 
-/// Inspects the owned outbox entry. The flag is true only when Bloom refused
-/// the entry before signing it (see `outbox::refused_before_signing`). A
-/// `failed/` entry without a hash is not enough: the expiry sweep also moves
-/// entries whose broadcast reply was lost, and those may still land.
+/// Inspects the owned outbox entry. Requires Bloom 0.4.2 or later: an entry in
+/// `failed/` with no transaction hash, no `broadcast_attempted.json` marker,
+/// and state other than `signing_unknown` was refused or cancelled before
+/// signing.
 fn inspect_owned<H: Host>(
     host: &mut H,
     s: &Session,
@@ -720,9 +722,10 @@ fn inspect_owned<H: Host>(
     let id = s.outbox_id.clone().ok_or("outbox ID missing")?;
     let i = host.tx_inspect(&s.wallet, &s.origin.bloom_chain, &id)?;
     let refused = location == "failed"
+        && i.state != "signing_unknown"
         && i.tx_hash.is_none()
         && s.origin_tx_hash.is_none()
-        && crate::outbox::refused_before_signing(host, s)?;
+        && crate::outbox::no_broadcast_in_failed(host, s)?;
     Ok((i, location, refused))
 }
 
@@ -733,8 +736,8 @@ fn inspect_outbox<H: Host>(host: &mut H, s: &mut Session) -> Result<(), String> 
 }
 
 fn record_inspection<H: Host>(host: &mut H, s: &mut Session, i: OutboxInspection, refused: bool) {
-    // Bloom 0.4.1 reports a policy-refused entry as `pending`; 0.4.2 reports
-    // `failed`. Record `failed` for both.
+    // Normalize refused entries (policy-denied, declined, or cancelled before
+    // signing) to `failed`.
     s.outbox_state = Some(if refused {
         "failed".into()
     } else {
@@ -916,14 +919,8 @@ pub fn abandon<H: Host>(host: &mut H, wallet: &str, id: &str) -> Result<(), Stri
                 "deposit_broadcast_pending" | "deposit_sent"
             )
         {
-            let (i, location, refused) = inspect_owned(host, &s)?;
-            let already_failed = s.state == "deposit_failed"
-                && location == "failed"
-                && i.state != "signing_unknown"
-                && i.tx_hash.is_none()
-                && s.origin_tx_hash.is_none()
-                && crate::outbox::no_broadcast_in_failed(host, &s)?;
-            if !refused && !already_failed {
+            let (i, _, refused) = inspect_owned(host, &s)?;
+            if !refused {
                 return Err(
                     "cannot abandon while the Bloom outbox transaction is pending or was broadcast"
                         .into(),
@@ -972,6 +969,7 @@ mod workflow_tests {
         response_insured: Option<bool>,
         response_app_fees: Option<Vec<crate::api_types::AppFee>>,
         inspect_pending: bool,
+        inspect_tx_hash: Option<String>,
         malformed_status: bool,
         inspect_denied: bool,
         address_changed: bool,
@@ -1321,7 +1319,7 @@ mod workflow_tests {
                 return Ok(OutboxInspection {
                     outbox_id: id.into(),
                     state: state.into(),
-                    tx_hash: None,
+                    tx_hash: shared.inspect_tx_hash.clone(),
                     receipt_json: None,
                 });
             }
@@ -1856,15 +1854,12 @@ mod workflow_tests {
         for _ in 0..2 {
             confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
         }
-        // Reproduce real Bloom on owner decline: raw tx_confirm returns the
-        // host error string (prefixed by the daemon) and outbox_cancel moves
-        // the entry to failed/ with cancel.txt (no last_error.json).
+        // Reproduce real Bloom on owner decline: petal::sdk::tx_confirm
+        // collapses the error to "denied" and Bloom moves the entry to failed/
+        // with no hash, no broadcast_attempted.json, and not signing_unknown.
         {
             let mut s = shared.borrow_mut();
-            s.confirm_error = Some(
-                "denied: confirm EVM outbox: approval denied: the owner declined this request"
-                    .into(),
-            );
+            s.confirm_error = Some("denied".into());
             s.inspect_pending = true;
             s.outbox_location = Some("failed".into());
             s.failed_marker = Some("cancel");
@@ -1892,13 +1887,13 @@ mod workflow_tests {
             s.outbox_location = Some("pending".into());
         }
         assert!(confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).is_err());
-        assert_eq!(
-            load(&mut host, "alice", &id).unwrap().state,
-            "deposit_broadcast_pending"
-        );
+        let after_err = load(&mut host, "alice", &id).unwrap();
+        assert_eq!(after_err.state, "deposit_broadcast_pending");
+        assert!(after_err.last_error.is_some());
         let calls_after_error = shared.borrow().confirm_calls;
-        // Next confirm while entry is still in pending/ with no hash re-calls
-        // tx_confirm for the same outbox id so Bloom can resume or reconcile.
+        // Next confirm while entry is still in pending/ re-calls tx_confirm
+        // for the same outbox id so Bloom can resume or reconcile, and clears
+        // last_error on success.
         {
             let mut s = shared.borrow_mut();
             s.confirm_error = None;
@@ -1906,10 +1901,40 @@ mod workflow_tests {
         }
         confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
         assert_eq!(shared.borrow().confirm_calls, calls_after_error + 1);
-        assert_eq!(
-            load(&mut host, "alice", &id).unwrap().state,
-            "approval_required"
-        );
+        let retried = load(&mut host, "alice", &id).unwrap();
+        assert_eq!(retried.state, "approval_required");
+        assert_eq!(retried.last_error, None);
+    }
+
+    #[test]
+    fn pending_entry_with_attempt_hash_reconfirms_while_quote_is_valid() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut host = MockHost(shared.clone());
+        let id = bound_session(&mut host);
+        for _ in 0..2 {
+            confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+        }
+        // Failed broadcast: Bloom keeps the entry in pending/ and returns the
+        // hash from its broadcast_attempted marker.
+        {
+            let mut s = shared.borrow_mut();
+            s.confirm_error = Some("rpc node rejected broadcast".into());
+            s.inspect_pending = true;
+            s.inspect_tx_hash = Some("0xattempt".into());
+            s.outbox_location = Some("pending".into());
+        }
+        assert!(confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).is_err());
+        assert!(load(&mut host, "alice", &id).unwrap().last_error.is_some());
+        let calls_after_error = shared.borrow().confirm_calls;
+        // While the entry is in pending/ and the quote is valid, confirm must
+        // re-call tx_confirm (so Bloom resends the same bytes) instead of
+        // treating the attempt-marker hash as deposit_sent.
+        shared.borrow_mut().confirm_error = None;
+        confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+        assert_eq!(shared.borrow().confirm_calls, calls_after_error + 1);
+        let session = load(&mut host, "alice", &id).unwrap();
+        assert_eq!(session.state, "deposit_broadcast_pending");
+        assert_eq!(session.last_error, None);
     }
 
     #[test]
@@ -1922,8 +1947,7 @@ mod workflow_tests {
         }
         {
             let mut s = shared.borrow_mut();
-            s.confirm_error =
-                Some("denied: confirm EVM outbox: approval denied: broker refused".into());
+            s.confirm_error = Some("denied".into());
             s.inspect_pending = true;
             s.outbox_location = Some("failed".into());
             s.failed_marker = Some("cancel");
@@ -1938,27 +1962,51 @@ mod workflow_tests {
     }
 
     #[test]
-    fn expiry_swept_entry_without_refusal_evidence_cannot_be_abandoned() {
-        let (_shared, mut host, id) = session_with_failed_entry(None, false);
-        refresh_with_verifier(&mut host, "alice", &id, b"refresh", test_verify).unwrap();
+    fn declined_swap_recovers_after_failed_inspection_and_quote_expiry() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut host = MockHost(shared.clone());
+        let id = bound_session(&mut host);
+        for _ in 0..2 {
+            confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+        }
+        // Owner declines and the immediate post-error inspection fails.
+        {
+            let mut s = shared.borrow_mut();
+            s.confirm_error = Some("denied".into());
+            s.inspect_denied = true;
+            s.inspect_pending = true;
+            s.outbox_location = Some("failed".into());
+            s.failed_marker = Some("cancel");
+        }
+        assert!(confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).is_err());
         assert_eq!(
             load(&mut host, "alice", &id).unwrap().state,
             "deposit_broadcast_pending"
         );
-        assert!(abandon(&mut host, "alice", &id).is_err());
+        // Quote expires before the next confirm, and inspection works again.
+        let mut session = load(&mut host, "alice", &id).unwrap();
+        session.quote.quote.deadline = Some("2000-01-01T00:00:00Z".into());
+        save(&mut host, &session).unwrap();
+        shared.borrow_mut().inspect_denied = false;
+        confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+        assert_eq!(
+            load(&mut host, "alice", &id).unwrap().state,
+            "deposit_failed"
+        );
+        abandon(&mut host, "alice", &id).unwrap();
+        assert_eq!(load(&mut host, "alice", &id).unwrap().state, "abandoned");
     }
 
     #[test]
-    fn locally_cancelled_entry_cannot_be_abandoned() {
-        // Bloom 0.4.1 could write cancel.txt after signing was dispatched, and
-        // 0.4.2 writes the same file, so a cancel never proves nothing was signed.
+    fn failed_entry_without_broadcast_or_signing_unknown_can_be_abandoned() {
         let (_shared, mut host, id) = session_with_failed_entry(Some("cancel"), false);
         refresh_with_verifier(&mut host, "alice", &id, b"refresh", test_verify).unwrap();
         assert_eq!(
             load(&mut host, "alice", &id).unwrap().state,
-            "deposit_broadcast_pending"
+            "deposit_failed"
         );
-        assert!(abandon(&mut host, "alice", &id).is_err());
+        abandon(&mut host, "alice", &id).unwrap();
+        assert_eq!(load(&mut host, "alice", &id).unwrap().state, "abandoned");
     }
 
     #[test]
