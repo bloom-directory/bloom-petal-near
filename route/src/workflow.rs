@@ -544,10 +544,10 @@ fn confirm_with_verifier<H: Host, V: Fn(&QuoteResponse) -> Result<String, String
         if s.terminal() {
             return Err("session is terminal".into());
         }
-        if s.state == "deposit_sent" {
-            return inspect_outbox(host, &mut s);
-        }
-        if s.state == "deposit_broadcast_pending" {
+        if matches!(
+            s.state.as_str(),
+            "deposit_broadcast_pending" | "deposit_sent" | "pending_deposit"
+        ) {
             let (i, location, refused) = inspect_owned(host, &s)?;
             if location == "pending" {
                 // Entry is still in pending/ (e.g. a transient pre-signing
