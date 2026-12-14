@@ -703,6 +703,10 @@ fn confirm_outbox_entry<H: Host>(
     s.last_error = None;
     let next = if s.approval.is_some() {
         "approval_required"
+    } else if s.state == "deposit_sent" {
+        "deposit_sent"
+    } else if s.state == "pending_deposit" {
+        "pending_deposit"
     } else {
         "deposit_broadcast_pending"
     };
@@ -1935,6 +1939,29 @@ mod workflow_tests {
         let session = load(&mut host, "alice", &id).unwrap();
         assert_eq!(session.state, "deposit_broadcast_pending");
         assert_eq!(session.last_error, None);
+    }
+
+    #[test]
+    fn reconfirm_from_deposit_sent_or_pending_deposit_preserves_state() {
+        for initial in ["deposit_sent", "pending_deposit"] {
+            let shared = Rc::new(RefCell::new(Shared::default()));
+            let mut host = MockHost(shared.clone());
+            let id = bound_session(&mut host);
+            for _ in 0..2 {
+                confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+            }
+            let mut session = load(&mut host, "alice", &id).unwrap();
+            session.state = initial.into();
+            save(&mut host, &session).unwrap();
+            {
+                let mut s = shared.borrow_mut();
+                s.inspect_pending = true;
+                s.outbox_location = Some("pending".into());
+            }
+            confirm_with_verifier(&mut host, "alice", &id, b"confirm", test_verify).unwrap();
+            let after = load(&mut host, "alice", &id).unwrap();
+            assert_eq!(after.state, initial);
+        }
     }
 
     #[test]
