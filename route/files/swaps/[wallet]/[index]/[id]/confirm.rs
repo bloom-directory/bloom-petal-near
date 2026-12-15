@@ -7,7 +7,7 @@ petal::route_file!(
 2. prepared -> staged: stages it in the wallet outbox for the owner to review. Stop here unless the user asked to submit.
 3. staged -> approval_required or deposit_broadcast_pending: asks the owner to approve, or broadcasts if no approval is needed.
 4. approval_required -> deposit_broadcast_pending: after the owner approves, write confirm again. Repeat while the state is approval_required: a wallet policy approval can come before the transaction approval.
-Steps 1-4 are refused once the quote deadline (quote.deadline in quote.json) is less than two minutes away. In deposit_broadcast_pending or deposit_sent, confirm only inspects the existing outbox entry, even after the deadline.
+Steps 1-4 are refused once the quote deadline (quote.deadline in quote.json) is less than two minutes away. In deposit_broadcast_pending, while the outbox entry is still in pending/ and the quote is valid, confirm re-calls Bloom confirmation to resume or broadcast the approved transaction (or ask again); once moved to sent/ or failed/, or in deposit_sent, confirm only inspects the existing entry, even after the deadline.
 "
             .to_vec(),
         )

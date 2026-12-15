@@ -43,9 +43,11 @@ advances one step:
 Write `confirm`, `y` or `{"confirm":true}`. To accept warnings shown in the
 staged plan, write `{"confirm":true,"acknowledge_warnings":true}`. Steps 1-4
 are refused once the quote deadline (`quote.deadline` in the session's
-`quote.json`) is less than two minutes away. In `deposit_broadcast_pending` or
-`deposit_sent`, `confirm` only inspects the existing outbox entry, even after
-the deadline.
+`quote.json`) is less than two minutes away. In `deposit_broadcast_pending`,
+while the outbox entry is still in `pending/` and the quote is valid, `confirm`
+re-calls Bloom confirmation to resume or broadcast the approved transaction (or
+ask again). Once the entry is in `sent/` or `failed/`, or in `deposit_sent`,
+`confirm` only inspects the existing outbox entry, even after the deadline.
 
 ## Build and test
 
@@ -121,10 +123,11 @@ sender and deposit bytes in the session's exact outbox entry. Bloom handles
 Broker authorization, simulation, policy, signing, and broadcast through its
 canonical transaction host interfaces.
 
-After an ambiguous confirmation, retry `confirm` or `refresh` to inspect the same
-outbox entry. The Petal never automatically rebroadcasts it. If inspection remains
-pending without a hash, use Bloom's reconciliation and approval surfaces; do not
-create another swap to work around the ambiguity.
+After an ambiguous confirmation, write `refresh` to inspect the outbox entry
+without re-confirming, or retry `confirm` while the entry is in `pending/` and
+the quote is valid to resume or broadcast the same outbox entry. If inspection
+remains pending without a hash, use Bloom's reconciliation and approval
+surfaces; do not create another swap to work around the ambiguity.
 
 ## Account-scoped routes
 
@@ -134,4 +137,6 @@ Existing installed state must be retained through the storage cutover. Pending
 sessions contain exact outbox and settlement correlation data needed for manual
 reconciliation. This package does not migrate or remove that state. Inspect
 pending sessions before replacing an installation; automatic recovery across
-the old storage layout is unsupported.
+the old storage layout is unsupported. Swaps staged by v0.1.6 cannot be
+confirmed or abandoned after upgrading because Bloom checks the package digest:
+cancel the outbox entry in Bloom and start a new `session_id`.
