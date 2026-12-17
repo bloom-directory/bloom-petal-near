@@ -28,7 +28,7 @@ Never run a live-money swap without explicit user authorization.
   endpoint-specific composition back into `route/files/`.
 - After changing route or domain code, run
   `scripts/check-route-architecture.sh`, route tests and Clippy,
-  `scripts/build.sh`, and `petal check --root .`.
+  `scripts/build.sh`, and `scripts/petal.sh check`.
 
 ## Wallets and transactions
 
