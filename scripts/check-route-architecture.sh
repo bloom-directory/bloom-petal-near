@@ -17,6 +17,19 @@ if rg -n \
   exit 1
 fi
 
+# Route files must not touch the secret namespace. The `creds` key and every
+# key under `creds/` are in it too, whichever store call reads them. Search
+# every file the builder reads, symlinked ones included.
+secret_refs="$(
+  find -L "$ROOT/route/files" -type f -exec grep -l -E -- \
+    'store_get_secret|secret_key|load_secret_bytes|load_secret_json|"secrets"|"creds[/"]' {} + || true
+)"
+if [[ -n "$secret_refs" ]]; then
+  printf '%s\n' "$secret_refs"
+  echo "route files must not reference secret-namespace accessors or creds keys" >&2
+  exit 1
+fi
+
 route_count="$(
   find "$ROOT/route/files" -type f -name '*.rs' | wc -l | tr -d ' '
 )"
