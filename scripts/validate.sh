@@ -8,14 +8,7 @@ BLOOM_REPO="${BLOOM_REPO:-}"
 cargo test --manifest-path "$ROOT/route/Cargo.toml" --locked
 cargo clippy --manifest-path "$ROOT/route/Cargo.toml" --locked --all-targets -- -D warnings
 "$ROOT/scripts/build.sh"
-
-if [[ -n "${PETAL_BIN:-}" ]]; then
-  "$PETAL_BIN" check --root "$ROOT"
-elif command -v petal >/dev/null 2>&1; then
-  petal check --root "$ROOT"
-else
-  "$ROOT/target/petal-tool/bin/petal" check --root "$ROOT"
-fi
+"$ROOT/scripts/petal.sh" check
 
 if rg -q 'bloom:sign|allowed_intents' "$ROOT/petal.toml" "$ROOT/route"; then
   echo "NEAR Intents package unexpectedly contains the Bloom signing surface" >&2

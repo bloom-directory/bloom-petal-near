@@ -22,13 +22,21 @@ jobs:
           cargo fmt --manifest-path route/Cargo.toml -- --check
           cargo test --manifest-path route/Cargo.toml --locked
           cargo clippy --manifest-path route/Cargo.toml --locked --all-targets -- -D warnings
-      - name: Install component tools
-        run: cargo install wasm-tools --version 1.249.0 --locked
-      - name: Install canonical Petal toolchain
-        run: cargo install --git https://github.com/bloom-directory/petal --rev 2beed2ff344ce2b0c112e07096027e1ae0404007 --locked bloom-petal-cli
+      # scripts/petal.sh installs the petal CLI of the SDK commit that
+      # route/Cargo.lock pins, and the wasm-tools release it builds with, so
+      # this cache follows the lockfile.
+      - name: Cache Petal tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bloom-petal
+          key: petal-tools-${{ runner.os }}-${{ hashFiles('route/Cargo.lock') }}
       - name: Build and inspect all routes
         run: |
           scripts/build.sh
-          petal check --root .
+          scripts/petal.sh check
           test "$(find petal/near-intents -name '*.wasm' | wc -l | tr -d ' ')" = 25
-          ! rg -n 'bloom:sign/signing@' < <(find petal/near-intents -name '*.wasm' -print0 | xargs -0 -n1 wasm-tools component wit)
+          # The wasm-tools scripts/petal.sh installed beside the CLI, the only
+          # SDK commit in this cache.
+          wasm_tools=$(echo ~/.cache/bloom-petal/*/bin/wasm-tools)
+          test -x "$wasm_tools"
+          ! rg -n 'bloom:sign/signing@' < <(find petal/near-intents -name '*.wasm' -print0 | xargs -0 -n1 "$wasm_tools" component wit)
