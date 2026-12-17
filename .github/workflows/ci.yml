@@ -35,8 +35,9 @@ jobs:
           scripts/build.sh
           scripts/petal.sh check
           test "$(find petal/near-intents -name '*.wasm' | wc -l | tr -d ' ')" = 25
-          # The wasm-tools scripts/petal.sh installed beside the CLI, the only
-          # SDK commit in this cache.
-          wasm_tools=$(echo ~/.cache/bloom-petal/*/bin/wasm-tools)
-          test -x "$wasm_tools"
-          ! rg -n 'bloom:sign/signing@' < <(find petal/near-intents -name '*.wasm' -print0 | xargs -0 -n1 "$wasm_tools" component wit)
+          # scripts/petal.sh puts wasm-tools beside the CLI of the SDK commit
+          # route/Cargo.lock pins, unless PATH already has the release it uses.
+          sdk_commit="$(grep -A2 '^name = "bloom-petal-sdk"$' route/Cargo.lock | sed -n 's/^source = ".*#\([0-9a-f]\{40\}\)"$/\1/p')"
+          PATH="$HOME/.cache/bloom-petal/$sdk_commit/bin:$PATH"
+          wasm-tools --version
+          ! rg -n 'bloom:sign/signing@' < <(find petal/near-intents -name '*.wasm' -print0 | xargs -0 -n1 wasm-tools component wit)
