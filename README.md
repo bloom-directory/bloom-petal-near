@@ -51,8 +51,8 @@ ask again). Once the entry is in `sent/` or `failed/`, or in `deposit_sent`,
 
 ## Build and test
 
-The route crate pins the canonical SDK to a release tag of
-[`bloom-directory/petal`](https://github.com/bloom-directory/petal), and
+The route crate pins the canonical SDK to the commit a release tag of
+[`bloom-directory/petal`](https://github.com/bloom-directory/petal) names, and
 `scripts/petal.sh` runs the petal CLI of the commit `route/Cargo.lock` records
 for it; this repository does not carry a private WIT, SDK, or builder copy.
 
@@ -96,9 +96,10 @@ release tag, source commit, asset name, and SHA-256 digest. They must not use
 `releases/latest` for installation.
 
 `.github/workflows/release.yml` pins the canonical reusable workflow to the
-full commit SHA that the SDK tag in `route/Cargo.toml` names, and the workflow
-builds and packages with the CLI of the SDK commit `route/Cargo.lock` pins.
-Keep the reference immutable and move it with the SDK tag.
+full SDK commit SHA `route/Cargo.toml` pins, and the workflow builds and
+packages with the CLI of the SDK commit `route/Cargo.lock` pins. Keep the
+reference immutable and move it with the SDK pin; CI fails while the two
+differ.
 
 ## Wallets and transactions
 
