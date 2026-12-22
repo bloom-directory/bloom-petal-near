@@ -2,8 +2,9 @@ name: Release Petal
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*.*.*"]
+
+permissions: {}
 
 jobs:
   release:

@@ -91,6 +91,11 @@ release:
 - `SHA256SUMS`
 - `petal-release.json`
 
+The release build compiles the `NEAR_INTENTS_PARTNER_JWT` repository secret
+into the route components, so the package carries it, and so does the
+components artifact the reusable workflow keeps for a day, even when the run
+then fails to publish.
+
 Consumers, including Bloom's preinstalled Petal catalog, must pin an exact
 release tag, source commit, asset name, and SHA-256 digest. They must not use
 `releases/latest` for installation.
