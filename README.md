@@ -51,9 +51,10 @@ ask again). Once the entry is in `sent/` or `failed/`, or in `deposit_sent`,
 
 ## Build and test
 
-The route crate and `petal-build.toml` pin the canonical SDK and builder from
-[`bloom-directory/petal`](https://github.com/bloom-directory/petal); this
-repository does not carry a private WIT, SDK, or builder copy.
+The route crate pins the canonical SDK to the commit a release tag of
+[`bloom-directory/petal`](https://github.com/bloom-directory/petal) names, and
+`scripts/petal.sh` runs the petal CLI of the commit `route/Cargo.lock` records
+for it; this repository does not carry a private WIT, SDK, or builder copy.
 
 ```sh
 cargo test --manifest-path route/Cargo.toml
@@ -90,13 +91,20 @@ release:
 - `SHA256SUMS`
 - `petal-release.json`
 
+The release build compiles the `NEAR_INTENTS_PARTNER_JWT` repository secret
+into the route components, so the package carries it, and so does the
+components artifact the reusable workflow keeps for a day, even when the run
+then fails to publish.
+
 Consumers, including Bloom's preinstalled Petal catalog, must pin an exact
 release tag, source commit, asset name, and SHA-256 digest. They must not use
 `releases/latest` for installation.
 
-The two references in `.github/workflows/release.yml` pin the same full commit
-SHA containing the canonical reusable workflow and Petal tooling. Keep both
-references immutable and update them together when changing release machinery.
+`.github/workflows/release.yml` pins the canonical reusable workflow to the
+full SDK commit SHA `route/Cargo.toml` pins, and the workflow builds and
+packages with the CLI of the SDK commit `route/Cargo.lock` pins. Keep the
+reference immutable and move it with the SDK pin; CI fails while the two
+differ.
 
 ## Wallets and transactions
 

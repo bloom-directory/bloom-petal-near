@@ -2,18 +2,20 @@ name: Release Petal
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*.*.*"]
+
+permissions: {}
 
 jobs:
   release:
     permissions:
       contents: write
-    # Pin both the workflow and its CLI tooling to the same immutable commit.
-    uses: bloom-directory/petal/.github/workflows/release-petal.yml@2beed2ff344ce2b0c112e07096027e1ae0404007
+    # Pin the workflow to the full SDK commit route/Cargo.toml pins. The
+    # workflow builds and packages with the petal CLI of the SDK commit
+    # route/Cargo.lock pins, and CI fails while the two differ.
+    uses: bloom-directory/petal/.github/workflows/release-petal.yml@f06f82cb1bd64e9e7764b2c76dc6fb6499ca30ae
     with:
       petal-name: near-intents
-      petal-tooling-ref: "2beed2ff344ce2b0c112e07096027e1ae0404007"
       build-command: scripts/build.sh
       expected-route-count: 25
     secrets:
